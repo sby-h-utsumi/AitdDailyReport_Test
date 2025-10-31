@@ -28,8 +28,9 @@
         workCodeOptions = await Http.GetFromJsonAsync<List<WorkCodeOption>>("api/WorkCodeOptions") ?? new();
         // 社員コード一覧をAPIから取得
         employeeCodeOptions = await Http.GetFromJsonAsync<List<EmployeeCodeOption>>("api/EmployeeCodeOptions") ?? new();
-        // 製番一覧をAPIから取得
-        ProductCodeOptions = await Http.GetFromJsonAsync<List<ProductCodeOption>>("api/ProductCodeOptions") ?? new();
+        // 製番一覧をAPIから取得（アルファベット昇順で並び替え）
+        var productCodes = await Http.GetFromJsonAsync<List<ProductCodeOption>>("api/ProductCodeOptions") ?? new();
+        ProductCodeOptions = productCodes.OrderBy(p => p.ProductCode).ToList();
 
         if (isEditMode)
         {
@@ -39,6 +40,11 @@
                 report.Date = report.Date.ToLocalTime();
                 newReport = report;
             }
+        }
+        else
+        {
+            // 編集モードでない場合、ローカルストレージからデータを復元
+            await RestoreFromLocalStorage();
         }
         isLoaded = true;
     }
@@ -61,6 +67,12 @@
 
             if (response != null && response.IsSuccessStatusCode)
             {
+                // 保存成功時にローカルストレージに保存
+                if (!isEditMode)
+                {
+                    await SaveToLocalStorage();
+                }
+                
                 NotificationService.Notify(new Radzen.NotificationMessage
                 {
                     Severity = Radzen.NotificationSeverity.Success,
@@ -91,6 +103,139 @@
                 Duration = 4000
             });
         }
+    }
+
+    // ローカルストレージにデータを保存
+    private async Task SaveToLocalStorage()
+    {
+        try
+        {
+            Console.WriteLine("SaveToLocalStorage: 開始");
+            Console.WriteLine($"SaveToLocalStorage: EmployeeCode = {newReport.EmployeeCode}");
+            Console.WriteLine($"SaveToLocalStorage: WorkItems数 = {newReport.WorkItems?.Count ?? 0}");
+            
+            var savedData = new SavedDailyReportData
+            {
+                EmployeeCode = newReport.EmployeeCode,
+                WorkItems = newReport.WorkItems?.Select(wi => new SavedWorkItem
+                {
+                    ProductCode = wi.ProductCode,
+                    WorkCode = wi.WorkCode,
+                    WorkMins = wi.WorkMins,
+                    Assembly1 = wi.Assembly1,
+                    Assembly2 = wi.Assembly2,
+                    Assembly3 = wi.Assembly3,
+                    Assembly4 = wi.Assembly4
+                }).ToList() ?? new List<SavedWorkItem>()
+            };
+
+            var json = System.Text.Json.JsonSerializer.Serialize(savedData);
+            Console.WriteLine($"SaveToLocalStorage: JSON = {json}");
+            
+            await JS.InvokeVoidAsync("localStorage.setItem", "lastDailyReportData", json);
+            Console.WriteLine("SaveToLocalStorage: localStorage.setItem完了");
+            
+            // 保存完了の通知
+            NotificationService.Notify(new Radzen.NotificationMessage
+            {
+                Severity = Radzen.NotificationSeverity.Success,
+                Summary = "データ保存",
+                Detail = "入力データを保存しました。",
+                Duration = 3000
+            });
+        }
+        catch (Exception ex)
+        {
+            // ローカルストレージ保存エラーは無視（ユーザーには通知しない）
+            Console.WriteLine($"ローカルストレージ保存エラー: {ex.Message}");
+            Console.WriteLine($"StackTrace: {ex.StackTrace}");
+        }
+    }
+
+    // ローカルストレージからデータを復元
+    private async Task RestoreFromLocalStorage()
+    {
+        try
+        {
+            Console.WriteLine("RestoreFromLocalStorage: 開始");
+            var json = await JS.InvokeAsync<string>("localStorage.getItem", "lastDailyReportData");
+            Console.WriteLine($"RestoreFromLocalStorage: JSON = {json}");
+            
+            if (!string.IsNullOrEmpty(json))
+            {
+                var savedData = System.Text.Json.JsonSerializer.Deserialize<SavedDailyReportData>(json);
+                Console.WriteLine($"RestoreFromLocalStorage: Deserialize成功, EmployeeCode = {savedData?.EmployeeCode}");
+                
+                if (savedData != null)
+                {
+                    newReport.EmployeeCode = savedData.EmployeeCode;
+                    Console.WriteLine($"RestoreFromLocalStorage: EmployeeCode設定完了 = {newReport.EmployeeCode}");
+                    
+                    if (savedData.WorkItems != null && savedData.WorkItems.Count > 0)
+                    {
+                        Console.WriteLine($"RestoreFromLocalStorage: WorkItems復元開始, 件数 = {savedData.WorkItems.Count}");
+                        newReport.WorkItems = savedData.WorkItems.Select(wi => new WorkItem
+                        {
+                            ProductCode = wi.ProductCode ?? "",
+                            WorkCode = wi.WorkCode ?? "",
+                            WorkMins = wi.WorkMins,
+                            Assembly1 = wi.Assembly1 ?? "",
+                            Assembly2 = wi.Assembly2 ?? "",
+                            Assembly3 = wi.Assembly3 ?? "",
+                            Assembly4 = wi.Assembly4 ?? ""
+                        }).ToList();
+                        
+                        Console.WriteLine("RestoreFromLocalStorage: WorkItems復元完了");
+                        
+                        // 復元完了の通知
+                        await Task.Delay(100); // 少し遅延させてUIの初期化を待つ
+                        NotificationService.Notify(new Radzen.NotificationMessage
+                        {
+                            Severity = Radzen.NotificationSeverity.Info,
+                            Summary = "データ復元",
+                            Detail = "前回保存したデータを復元しました。",
+                            Duration = 3000
+                        });
+                    }
+                    else
+                    {
+                        Console.WriteLine("RestoreFromLocalStorage: WorkItemsがnullまたは空");
+                    }
+                }
+                else
+                {
+                    Console.WriteLine("RestoreFromLocalStorage: savedDataがnull");
+                }
+            }
+            else
+            {
+                Console.WriteLine("RestoreFromLocalStorage: JSONが空またはnull");
+            }
+        }
+        catch (Exception ex)
+        {
+            // ローカルストレージ復元エラーは無視（デフォルト値を使用）
+            Console.WriteLine($"ローカルストレージ復元エラー: {ex.Message}");
+            Console.WriteLine($"StackTrace: {ex.StackTrace}");
+        }
+    }
+
+    // ローカルストレージ用のデータ構造
+    private class SavedDailyReportData
+    {
+        public int? EmployeeCode { get; set; }
+        public List<SavedWorkItem> WorkItems { get; set; } = new();
+    }
+
+    private class SavedWorkItem
+    {
+        public string? ProductCode { get; set; }
+        public string? WorkCode { get; set; }
+        public int? WorkMins { get; set; }
+        public string? Assembly1 { get; set; }
+        public string? Assembly2 { get; set; }
+        public string? Assembly3 { get; set; }
+        public string? Assembly4 { get; set; }
     }
 
     private void AddWorkItem()
@@ -156,7 +301,9 @@ else
                                         Placeholder="製番"
                                         Style="width:300px;"
                                         Name="@productCodeName"
-                                        AllowFiltering="true" />
+                                        AllowFiltering="true"
+                                        FilterOperator="StringFilterOperator.StartsWith"
+                                        FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive" />
                         <RadzenButton Icon="help_outline" Shade="Shade.Lighter" ButtonStyle="ButtonStyle.Info" Size="ButtonSize.Small" Style="margin-left:2px;" Click="@(() => OpenSamplePdf())" />
                     </div>
                     <div class="col-auto">
@@ -171,15 +318,33 @@ else
                         <RadzenRequiredValidator Component="@workCodeName" Text="作業コードは必須です" Style="display:block" />
                     </div>
                     <div class="col-auto">
-                        <RadzenNumeric @bind-Value="item.WorkMins" Placeholder="作業分数" Style="width:300px;margin-top:5px;" Step="1" Format="0" Name="@workMinsName" />
-                        <RadzenRequiredValidator Component="@workMinsName" Text="作業分数は必須です" Style="display:block" />
+                        <div style="display:flex;align-items:center;margin-top:5px;">
+                            <RadzenNumeric Value="@(item.WorkMins.HasValue ? item.WorkMins.Value / 60 : 0)" 
+                                          ValueChanged="@((int value) => { var mins = item.WorkMins.HasValue ? item.WorkMins.Value % 60 : 0; item.WorkMins = value * 60 + mins; })"
+                                          Placeholder="時間" 
+                                          Style="width:80px;" 
+                                          Step="1" 
+                                          Format="0" 
+                                          Min="0"
+                                          Name="@($"WorkHours_{item.GetHashCode()}")" />
+                            <span style="margin:0 5px;">時間</span>
+                            <RadzenNumeric Value="@(item.WorkMins.HasValue ? item.WorkMins.Value % 60 : 0)" 
+                                          ValueChanged="@((int value) => { var hours = item.WorkMins.HasValue ? item.WorkMins.Value / 60 : 0; item.WorkMins = hours * 60 + value; })"
+                                          Placeholder="分" 
+                                          Style="width:80px;" 
+                                          Step="1" 
+                                          Format="0" 
+                                          Min="0" 
+                                          Max="59"
+                                          Name="@($"WorkMins_{item.GetHashCode()}")" />
+                            <span style="margin-left:5px;">分</span>
+                        </div>
+                        <RadzenRequiredValidator Component="@workMinsName" Text="作業時間は必須です" Style="display:block" />
                     </div>
                     <div class="col-auto align-self-center">
                         @if (item.WorkMins.HasValue && item.WorkMins.Value > 0)
                         {
-                            var hours = item.WorkMins.Value / 60;
-                            var mins = item.WorkMins.Value % 60;
-                            <span style="min-width:80px;display:inline-block;">(@($"{hours}時間{mins}分"))</span>
+                            <span style="min-width:120px;display:inline-block;">合計: @item.WorkMins.Value 分</span>
                         }
                     </div>
                     <div class="col-auto">
@@ -197,8 +362,19 @@ else
                         .Sum() ?? 0L;
                     var totalHours = totalMins / 60;
                     var totalRemainMins = totalMins % 60;
+                    
+                    // 残業時間の計算（465分を超えた場合）
+                    var overtimeMins = totalMins > 465 ? totalMins - 465 : 0;
+                    var overtimeHours = overtimeMins / 60;
+                    var overtimeRemainMins = overtimeMins % 60;
                 }
                 <span>@totalMins 分 (@totalHours 時間 @totalRemainMins 分)</span>
+                @if (totalMins > 465)
+                {
+                    <span style="color: #ff6b35; font-weight: bold; margin-left: 10px;">
+                        うち、残業時間：@overtimeMins 分(@overtimeHours 時間 @overtimeRemainMins 分)
+                    </span>
+                }
             </div>
             <RadzenButton Text="作業項目追加" Click="AddWorkItem" Icon="add" ButtonStyle="ButtonStyle.Info" Style="margin-top:5px;" />
         </RadzenFieldset>
